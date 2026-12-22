@@ -24,6 +24,7 @@ export interface VolcanoOptions {
 export interface DeployedFrontend {
   id: string;
   url: string;
+  deploymentId?: string;
 }
 
 export class VolcanoError extends Error {
@@ -87,10 +88,16 @@ function parseFrontend(value: unknown): FrontendRecord {
     name,
     status: text(record, "status") ?? "",
     project_id: text(record, "project_id"),
-    site_url: text(record, "site_url"),
+    site_url: siteUrl(text(record, "site_url")),
     current_deployment_id: text(record, "current_deployment_id"),
     pending_deployment_id: text(record, "pending_deployment_id"),
   };
+}
+
+function siteUrl(value?: string): string | undefined {
+  if (!value || !URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password ? value : undefined;
 }
 
 export class Volcano {
@@ -125,6 +132,12 @@ export class Volcano {
     name: string,
     archive: Uint8Array,
     existingId?: string,
+    options?: {
+      onUploading?: () => void;
+      onBuilding?: () => void;
+      unchanged?: boolean;
+      deploymentId?: string;
+    },
   ): Promise<DeployedFrontend> {
     if (!FRONTEND_NAME.test(name)) {
       throw new VolcanoError(
@@ -143,6 +156,16 @@ export class Volcano {
         });
       }
       this.assertOwned(stored, "deploy", name);
+      if (
+        options?.unchanged === true &&
+        options.deploymentId &&
+        stored.current_deployment_id === options.deploymentId &&
+        !stored.pending_deployment_id &&
+        stored.status === "active" &&
+        stored.site_url
+      ) {
+        return { id: stored.id, url: stored.site_url, deploymentId: options.deploymentId };
+      }
       if (stored.status === "deleting") {
         throw new VolcanoError(`frontend ${existingId} is being deleted`, {
           operation: "deploy",
@@ -153,6 +176,7 @@ export class Volcano {
 
     // Posting to an existing name updates that frontend, so repeating the upload after a
     // transient answer cannot create a second frontend.
+    options?.onUploading?.();
     const response = await this.retryTransient("deploy", async () => {
       const attempt = new FormData();
       attempt.append("name", name);
@@ -168,6 +192,7 @@ export class Volcano {
     if (response.status !== 200 && response.status !== 201) {
       throw await this.failure("deploy", response);
     }
+    options?.onBuilding?.();
 
     let frontend: FrontendRecord;
     try {
@@ -197,12 +222,12 @@ export class Volcano {
 
     const serving = await this.waitForDeployment(frontend.id, deploymentId, deadline);
     if (!serving.site_url) {
-      throw new VolcanoError(`deploy: frontend ${frontend.id} is ${serving.status} but has no site_url`, {
+      throw new VolcanoError(`deploy: frontend ${frontend.id} is ${serving.status} but has no valid site_url`, {
         operation: "deploy",
         code: "invalid_response",
       });
     }
-    return { id: serving.id, url: serving.site_url };
+    return { id: serving.id, url: serving.site_url, deploymentId };
   }
 
   /** Deletes a frontend created by deploy() and resolves once it is gone. Resolves at once when it already is. */
@@ -285,23 +310,7 @@ export class Volcano {
 
     while (true) {
       try {
-        const frontend = await this.readFrontend(frontendId, "deploy", deadline);
-        if (!frontend) {
-          throw new VolcanoError(`deploy: frontend ${frontendId} disappeared while deploying`, {
-            operation: "deploy",
-            code: "disappeared",
-          });
-        }
-        const deployments = await this.readDeployments(frontendId, deadline);
-        const mine = deployments.find((d) => d.id === deploymentId);
-
-        if (mine && (mine.status === "active" || mine.status === "degraded")) {
-          // The deployment went live between these two reads, so the frontend snapshot taken first
-          // can predate its site_url. Read it again so the returned URL matches the live build.
-          const fresh = await this.readFrontend(frontendId, "deploy", deadline);
-          if (!fresh) throw new VolcanoError("Frontend disappeared", { operation: "deploy", code: "disappeared" });
-          return fresh;
-        }
+        const mine = await this.readDeployment(frontendId, deploymentId, deadline);
         if (mine?.status === "failed") {
           throw new VolcanoError(`deploy: deployment ${deploymentId} of frontend ${frontendId} failed: ${mine.error_message ?? "no error reported"}`, {
             operation: "deploy",
@@ -320,17 +329,22 @@ export class Volcano {
             code: "disappeared",
           });
         }
-        if (frontend.status === "deleting") {
-          throw new VolcanoError(`deploy: frontend ${frontendId} is being deleted`, {
-            operation: "deploy",
-            code: "disappeared",
-          });
-        }
-        if (frontend.status === "failed" && (!mine || !IN_FLIGHT.has(mine.status))) {
-          throw new VolcanoError(`deploy: frontend ${frontendId} failed to deploy`, {
-            operation: "deploy",
-            code: "deployment_failed",
-          });
+        // Fetch the URL after readiness, or check for failure if the deployment is missing.
+        if (!mine || !IN_FLIGHT.has(mine.status)) {
+          const frontend = await this.readFrontend(frontendId, "deploy", deadline);
+          if (!frontend || frontend.status === "deleting") {
+            throw new VolcanoError(`deploy: frontend ${frontendId} disappeared while deploying`, {
+              operation: "deploy",
+              code: "disappeared",
+            });
+          }
+          if (frontend.status === "failed") {
+            throw new VolcanoError(`deploy: frontend ${frontendId} failed to deploy`, {
+              operation: "deploy",
+              code: "deployment_failed",
+            });
+          }
+          if (mine?.status === "active" || mine?.status === "degraded") return frontend;
         }
       } catch (error) {
         if (!(error instanceof VolcanoError) || !this.isTransient(error)) throw error;
@@ -341,13 +355,13 @@ export class Volcano {
     }
   }
 
-  /** Lists one page of deployments, newest first, following `next` while the API offers it. */
-  private async readDeployments(frontendId: string, deadline: number): Promise<DeploymentRecord[]> {
+  /** Stop paging as soon as the requested deployment is found. */
+  private async readDeployment(frontendId: string, deploymentId: string, deadline: number): Promise<DeploymentRecord | undefined> {
     const base = `${this.frontendPath(frontendId)}/deployments`;
-    const records: DeploymentRecord[] = [];
     let page = 1;
     while (page <= 10) {
       const response = await this.request("deploy", `${base}?page=${page}&limit=100`, { method: "GET", deadline });
+      if (response.status === 404) return undefined;
       if (response.status !== 200) throw await this.failure("deploy", response);
       let body: Record<string, unknown>;
       try {
@@ -363,12 +377,12 @@ export class Volcano {
       for (const entry of data) {
         const record = fields(entry);
         const id = text(record, "id");
-        if (id) records.push({ id, status: text(record, "status") ?? "", error_message: text(record, "error_message") });
+        if (id === deploymentId) return { id, status: text(record, "status") ?? "", error_message: text(record, "error_message") };
       }
       if (body.has_more !== true) break;
       page += 1;
     }
-    return records;
+    return undefined;
   }
 
   /** Runs a request again after a transport failure or a 429/5xx answer, within the deadline. */

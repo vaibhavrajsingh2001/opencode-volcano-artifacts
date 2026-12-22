@@ -28,7 +28,7 @@ export async function isolated(projectId, token, check) {
         const args = ["api", "--server", url, method, `/api/${path}`]
         if (data) args.push("--data", JSON.stringify(data))
         const response = execFileSync(executable, args, {
-          cwd: home, env, encoding: "utf8", timeout: 900000,
+          cwd: home, env, encoding: "utf8", timeout: 900000, stdio: "pipe",
         })
         if (method !== "delete") return JSON.parse(response).data
       }
@@ -37,7 +37,7 @@ export async function isolated(projectId, token, check) {
       while (!call("get", "plugin").some(p => p.id === "volcano-artifacts")) {
         if (Date.now() > deadline) throw new Error("OpenCode failed to activate volcano-artifacts")
       }
-      return await check(call, home)
+      return await check(call, home, url, env.OPENCODE_PASSWORD)
     }
     throw new Error("OpenCode exited before serving")
   } finally {

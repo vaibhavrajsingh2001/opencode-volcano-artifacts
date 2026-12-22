@@ -1,6 +1,6 @@
 {
   "name": "opencode-volcano-artifacts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/vaibhavrajsingh2001/opencode-volcano-artifacts.git"
@@ -16,15 +16,16 @@
   "exports": {
     ".": "./dist/index.js",
     "./server": "./dist/index.js",
+    "./tui": "./tui/index.ts",
     "./gui-experimental": "./gui/plugin.toml"
   },
-  "files": ["dist/*.js", "gui/init.ts", "gui/plugin.toml", "skills", "setup.mjs"],
+  "files": ["dist/*.js", "gui/init.ts", "gui/plugin.toml", "tui/index.ts", "skills", "setup.mjs"],
   "scripts": {
-    "build": "tsc && tsc -p gui",
+    "build": "tsc && tsc -p gui && tsc -p tui",
     "test": "bun run build && bun test",
     "smoke": "bun run build && node scripts/smoke.mjs",
     "setup": "bun run build && node setup.mjs",
-    "prepack": "tsc && tsc -p gui"
+    "prepack": "npm run build"
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.5.1 <3"

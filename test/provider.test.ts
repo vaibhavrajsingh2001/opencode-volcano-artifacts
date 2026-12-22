@@ -43,3 +43,42 @@ test("private data cannot silently become a public deployment", async () => {
   const plugin = provider("example", async () => { throw new Error("Unexpected connection") })
   await expect(plugin.create({ ...input, visibility: "private" }, context)).rejects.toThrow("approved public")
 })
+
+test("only identical site content qualifies for reuse, even after a rename or asset reorder", async () => {
+  const checks: unknown[] = []
+  const plugin = provider("example", async () => ({
+    async deploy(_, __, id, options) {
+      if (id) checks.push([options?.unchanged, options?.deploymentId])
+      return { id: "fe-1", deploymentId: "dep-1", url: "https://demo.frontends.volcano.run/" }
+    },
+    async remove() {},
+  }))
+  const page = input.assets["index.html"]
+  const { receipt } = await plugin.create({ ...input, assets: { ...input.assets, "other.html": page } }, context)
+  const assets = { "other.html": page, ...input.assets }
+  const update = { ...input, title: "Renamed", assets, receipt }
+  await plugin.update(input.id, update, context)
+  await plugin.update(input.id, { ...update, entry: "other.html" }, context)
+  await plugin.update(input.id, { ...update, assets: { ...assets, "other.html": { ...page, bytes: new Uint8Array([65]) } } }, context)
+  expect(checks).toEqual([[true, "dep-1"], [false, "dep-1"], [false, "dep-1"]])
+})
+
+test("a failed build ends progress in the requesting session without announcing a live URL", async () => {
+  const events: unknown[] = []
+  const plugin = provider("example", async () => ({
+    async deploy(_, __, ___, options) {
+      options?.onUploading?.()
+      options?.onBuilding?.()
+      throw new Error("Build failed")
+    },
+    async remove() {},
+  }), { emit: async event => { events.push([event.sessionID, event.stage, event.url]) } })
+  const sessionID = "ses_example" as ArtifactPublishInput["sessionID"]
+  await expect(plugin.create({ ...input, sessionID }, context)).rejects.toThrow("Build failed")
+  expect(events).toEqual([
+    ["ses_example", "packaging", undefined],
+    ["ses_example", "uploading", undefined],
+    ["ses_example", "building", undefined],
+    ["ses_example", "failed", undefined],
+  ])
+})

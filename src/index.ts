@@ -7,6 +7,7 @@ import { provider } from "./provider.js"
 import { Volcano } from "./volcano.js"
 import { token } from "./auth.js"
 import { validProjectId } from "./project.js"
+import { VolcanoEvents } from "./progress.js"
 
 export default Plugin.define({
   id: "volcano-artifacts",
@@ -45,6 +46,7 @@ export default Plugin.define({
     if (!validProjectId(projectId)) {
       throw new Error("Invalid Volcano project ID. Check the plugin's projectId option.")
     }
+    const progress = await ctx.rpc.register(VolcanoEvents, {})
     await ctx.experimental.artifact.transform(editor => {
       editor.add(provider(projectId, async signal => {
         const credential = await token()
@@ -53,6 +55,9 @@ export default Plugin.define({
           token: credential,
           signal,
         })
+      }, {
+        recoveryRoot: join(data, "opencode", "volcano-artifacts", "recovery"),
+        emit: event => progress.events.emit("progress", event),
       }))
     })
   },

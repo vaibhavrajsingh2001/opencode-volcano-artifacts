@@ -198,7 +198,7 @@ describe("Volcano.deploy", () => {
 
     const result = await client(api).deploy("web", ZIP);
 
-    expect(result).toEqual({ id: "fe-1", url: URL_BASE });
+    expect(result).toEqual({ id: "fe-1", url: URL_BASE, deploymentId: "dep-new" });
     const post = api.calls.find((c) => c.method === "POST")!;
     expect(post.path).toBe("/projects/proj-1/frontends");
     expect(post.headers.authorization).toBe(`Bearer ${TOKEN}`);
@@ -214,7 +214,7 @@ describe("Volcano.deploy", () => {
       target.deployments[0].status = "degraded";
     });
 
-    expect(await client(api).deploy("web", ZIP)).toEqual({ id: "fe-1", url: URL_BASE });
+    expect(await client(api).deploy("web", ZIP)).toEqual({ id: "fe-1", url: URL_BASE, deploymentId: "dep-new" });
   });
 
   it("rejects with deployment_failed when the build fails", async () => {
@@ -241,7 +241,8 @@ describe("Volcano.deploy", () => {
       target.deployments[0].status = "active";
     });
 
-    expect(await client(api).deploy("web", ZIP)).toEqual({ id: "fe-1", url: URL_BASE });
+    expect(await client(api).deploy("web", ZIP)).toEqual({ id: "fe-1", url: URL_BASE, deploymentId: "dep-new" });
+    expect(api.calls.filter((call) => call.path === FRONTEND_PATH)).toHaveLength(1);
   });
 
   it("rejects with superseded when a newer deploy replaces this one", async () => {
@@ -309,7 +310,13 @@ describe("Volcano.deploy", () => {
       target.deployments[0].status = "active";
     });
 
-    expect(await client(api).deploy("web", ZIP)).toEqual({ id: "fe-1", url: URL_BASE });
+    const notifications: string[] = [];
+    const result = await client(api).deploy("web", ZIP, undefined, {
+      onUploading: () => notifications.push(`uploading:${answers}`),
+      onBuilding: () => notifications.push(`building:${answers}`),
+    });
+    expect(result).toEqual({ id: "fe-1", url: URL_BASE, deploymentId: "dep-new" });
+    expect(notifications).toEqual(["uploading:0", "building:2"]);
     expect(answers).toBe(2);
   });
 
@@ -341,17 +348,42 @@ describe("Volcano.deploy", () => {
     expect(api.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
-  it("redeploys in place when existingId matches", async () => {
+  it("reuses the live deployment for unchanged inputs without uploading or announcing a build", async () => {
     const api = fakeApi({ frontends: [frontend()] });
+    const notifications: string[] = [];
+    const result = await client(api).deploy("web", ZIP, "fe-1", {
+      unchanged: true,
+      deploymentId: "dep-1",
+      onUploading: () => notifications.push("uploading"),
+      onBuilding: () => notifications.push("building"),
+    });
+
+    expect(result).toEqual({ id: "fe-1", url: URL_BASE, deploymentId: "dep-1" });
+    expect(api.calls.map((call) => `${call.method} ${call.path}`)).toEqual([`GET ${FRONTEND_PATH}`]);
+    expect(notifications).toEqual([]);
+  });
+
+  it.each([
+    { reason: "inputs changed", stored: {}, unchanged: false, deploymentId: "dep-1" },
+    { reason: "missing IDs", stored: { current_deployment_id: undefined }, unchanged: true, deploymentId: undefined },
+    { reason: "another deployment", stored: {}, unchanged: true, deploymentId: "dep-old" },
+    { reason: "pending update", stored: { pending_deployment_id: "dep-2" }, unchanged: true, deploymentId: "dep-1" },
+    { reason: "degraded", stored: { status: "degraded" }, unchanged: true, deploymentId: "dep-1" },
+    { reason: "invalid URL", stored: { site_url: "invalid" }, unchanged: true, deploymentId: "dep-1" },
+  ])("redeploys in place when reuse is unsafe: %o", async ({ stored, unchanged, deploymentId }) => {
+    const api = fakeApi({ frontends: [frontend(stored)] });
     onNthListRead(api, 2, (target) => {
+      target.site_url = URL_BASE;
+      target.status = "active";
       target.current_deployment_id = "dep-new";
       target.pending_deployment_id = undefined;
       target.deployments[0].status = "active";
     });
 
-    const result = await client(api).deploy("web", ZIP, "fe-1");
+    const result = await client(api).deploy("web", ZIP, "fe-1", { unchanged, deploymentId });
 
     expect(result.id).toBe("fe-1");
+    expect(result.deploymentId).toBe("dep-new");
     expect(api.calls[0].path).toBe(FRONTEND_PATH);
     expect(api.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([
       "/projects/proj-1/frontends",
@@ -361,7 +393,10 @@ describe("Volcano.deploy", () => {
   it("refuses to deploy over an existingId that has another name", async () => {
     const api = fakeApi({ frontends: [frontend({ name: "other" })] });
 
-    const error = await expectError(() => client(api).deploy("web", ZIP, "fe-1"), "not_owned");
+    const error = await expectError(
+      () => client(api).deploy("web", ZIP, "fe-1", { unchanged: true, deploymentId: "dep-1" }),
+      "not_owned",
+    );
     expect(error.message).toMatch(/named "other"/);
     expect(api.calls.some((c) => c.method === "POST")).toBe(false);
   });

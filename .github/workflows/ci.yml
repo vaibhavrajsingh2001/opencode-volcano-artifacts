@@ -12,6 +12,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,5 +28,54 @@ jobs:
       - run: bun run test
       - name: Verify plugin registration and local draft storage
         run: npm exec --yes --package=@opencode/cli@2.6.7 -- node scripts/smoke.mjs
-      - name: Inspect npm package contents
-        run: npm pack --dry-run --ignore-scripts
+      - name: Pack tested files
+        run: npm pack --ignore-scripts
+      - name: Check for a new stable release
+        id: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'vaibhavrajsingh2001/opencode-volcano-artifacts'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          grep -Fx "version = \"$version\"" gui/plugin.toml
+          latest=$(npm view opencode-volcano-artifacts dist-tags.latest --prefer-online)
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$version" != "$latest" ]] && printf '%s\n' "$latest" "$version" | sort -V -C; then
+            echo "release=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.release != ''
+        with:
+          name: npm-package
+          path: opencode-volcano-artifacts-${{ steps.version.outputs.release }}.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: check
+    if: needs.check.outputs.release != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: npm
+    concurrency: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+      - name: Publish via npm trusted publishing
+        env:
+          VERSION: ${{ needs.check.outputs.release }}
+        run: |
+          # A newer release may have completed while this run was queued.
+          latest=$(npm view opencode-volcano-artifacts dist-tags.latest --prefer-online)
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$VERSION" != "$latest" ]] && printf '%s\n' "$latest" "$VERSION" | sort -V -C; then
+            npm publish "./opencode-volcano-artifacts-$VERSION.tgz" --access public --ignore-scripts
+          fi

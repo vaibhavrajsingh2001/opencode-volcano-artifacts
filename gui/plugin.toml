@@ -1,12 +1,16 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "volcano-artifacts"
 name = "Volcano Artifacts"
-version = "0.2.0"
+version = "0.3.0"
 contract = "1.22"
 entry = "init.ts"
-description = "Open local drafts and share published Volcano artifacts in OpenCode Desktop."
+description = "Search drafts and sites across sessions, follow Volcano deployments and preview published sites."
 capabilities = ["embeds"]
 
 [[stores]]
 name = "last-url"
 scope = "session"
+
+[[stores]]
+name = "auto-preview"
+scope = "global"

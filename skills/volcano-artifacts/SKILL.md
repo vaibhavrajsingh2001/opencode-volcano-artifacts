@@ -10,6 +10,8 @@ Never create files in the current workspace unless the user explicitly asks for 
 
 If the user explicitly wants local only, or declines publication, save the same generated files as a draft with `provider: "local"` and `visibility: "local"` unless the user asks to stop. Do not regenerate the app. For any other failure, report the blocker; never imply an upload succeeded. For edits, read once with `artifact_read` and use `artifact_update` on the same hosted ID, preserving unchanged files. To publish a local draft, create a separate Volcano artifact from the reviewed files. A declined update must leave the public site unchanged. Only delete on explicit request.
 
+If an error includes “Local recovery draft”, lead with a clickable link to that exact file and the reason publishing failed. Never retry automatically. On a requested retry, check the reported frontend first if the previous upload may have succeeded. Reuse the saved files, updating the original hosted ID for edits. Never upload the parent recovery folder.
+
 For a simple app, review the code as you generate it. After successful creation, respond immediately. Skip browser checks, screenshots, read-back, shell commands and local servers unless requested or needed to diagnose a failure. Never probe server ports or claim unperformed tests.
 
 Lead the final answer with this compact block, substituting the actual values:

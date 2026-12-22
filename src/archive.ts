@@ -30,7 +30,8 @@ export function pack(entry: string, assets: Readonly<Record<string, ArtifactFile
   let size = 0
   const files = new Set<string>()
   const directories = new Set<string>()
-  for (const [path, asset] of Object.entries(assets)) {
+  for (const path of Object.keys(assets).sort()) {
+    const asset = assets[path]
     const parts = path.normalize("NFC").toLowerCase().split("/")
     if (path.length > 4096 || /[\x00-\x1f\x7f\\:*?"<>|#%]/.test(path) ||
         parts.some(p => !p || p.startsWith(".") || p !== p.trim() || p.endsWith(".") ||
@@ -48,9 +49,12 @@ export function pack(entry: string, assets: Readonly<Record<string, ArtifactFile
     }
     size += asset.bytes.byteLength
     if (size > limit) throw new Error("Artifact exceeds 256 MB.")
-    zip[`public/${path}`] = asset.bytes
+    // Avoid recompressing images and other opaque binary assets.
+    zip[`public/${path}`] = /\.(?:html?|css|m?js|json|svg|txt|csv|xml)$/i.test(path)
+      ? [asset.bytes, { level: 1 }] : asset.bytes
   }
-  const archive = zipSync(zip, { level: 0 })
+  // A stable file order and ZIP timestamp let the provider compare exact builds.
+  const archive = zipSync(zip, { level: 0, mtime: new Date(2000, 0, 1) })
   if (archive.length > limit) throw new Error("Volcano archive exceeds 256 MB.")
   return archive
 }

@@ -6,10 +6,27 @@ import ui from "@opencode/ui"
 
 const PROVIDER = "volcano"
 const ROUTE = "/api/experimental/artifacts"
-const FRONTEND = /^https:\/\/[a-z0-9-]+\.frontends\.volcano\.run(?:[/?#][^\s\\]*)?$/i
+const FRONTEND = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.frontends\.volcano\.run(?:[/?#][^\s\\\x00-\x1f\x7f]*)?$/i
+const PROGRESS = "rpc.volcanoArtifacts.progress"
+const stages = {
+  packaging: "Packaging files",
+  uploading: "Uploading",
+  building: "Building site",
+  ready: "Published",
+  failed: "Publish failed",
+}
+
+type Progress = {
+  id: string
+  sessionID: string
+  title: string
+  stage: keyof typeof stages
+  url?: string
+}
 
 type Artifact = {
   id: string
+  sessionID?: string
   entry: string
   provider: string
   title: string
@@ -26,7 +43,8 @@ type Load =
 
 // Only a plain HTTPS URL on a Volcano host is opened. Credentials, non-web
 // schemes and other hosts are refused rather than repaired.
-function validVolcanoUrl(raw: string): string | null {
+function validVolcanoUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null
   const text = raw.trim()
   return FRONTEND.test(text) ? text : null
 }
@@ -53,15 +71,35 @@ export default plugin.defineWindow((ctx) => {
   const Contracts = ctx.GetService("Contracts")
 
   const urlEditor = ctx.CreateEditor("")
+  const search = ctx.CreateEditor("")
   const changed = ctx.CreateSignal()
-  const lastUrl = ctx.GetService("Store").SessionValue<string>("last-url", "")
+  const Store = ctx.GetService("Store")
+  const lastUrl = Store.SessionValue<string>("last-url", "")
+  const autoPreview = Store.Value<boolean>("auto-preview", true)
 
   let state: Load = { tag: "idle" }
   let loadedFor = ""
+  let all = false
+  const publishing = new Map<string, Progress>()
+  let result: Progress | undefined
+
+  Sessions.RoutedChanged.Connect(() => {
+    loadedFor = ""
+    state = { tag: "idle", attempt: (state.attempt ?? 0) + 1 }
+    all = false
+    publishing.clear()
+    result = undefined
+    search.SetText("")
+    urlEditor.SetText("")
+    changed.Fire()
+  })
 
   // Each request carries an attempt number so a slow answer for an earlier
   // session cannot overwrite a newer one.
   function refresh(sessionId: string) {
+    const session = Sessions.Routed()
+    if (!session || session.id !== sessionId) return
+    const includeAll = all
     const attempt = state.attempt ?? 0
     const next = attempt + 1
     loadedFor = sessionId
@@ -72,15 +110,24 @@ export default plugin.defineWindow((ctx) => {
     }
     state = { tag: "loading", attempt: next }
     changed.Fire()
-    const path = `${ROUTE}?${Server.EncodeUri("sessionID")}=${Server.EncodeUri(sessionId)}`
+    const path = includeAll ? ROUTE : `${ROUTE}?sessionID=${Server.EncodeUri(sessionId)}`
     task.spawn(async () => {
-      const res = await Server.RequestAsync("GET", path)
+      const res = await Server.RequestAsync("GET", path, undefined, { server: session.serverId })
+        .catch(() => ({ ok: false, status: 0, error: "Could not reach the server.", json: undefined }))
       if ((state.attempt ?? 0) !== next) return
       if (!res.ok) {
         state = { tag: "error", message: fail(res), attempt: next }
       } else {
         const data = (res.json as { data?: Artifact[] } | undefined)?.data ?? []
+        // The ready event can precede the server's snapshot write.
+        if (result?.stage === "ready" && result.sessionID === sessionId) {
+          if (result.url && validVolcanoUrl(result.url) && !data.some(item => item.id === result?.id)) {
+            data.unshift({ ...result, url: result.url, provider: PROVIDER, entry: "", time: { updated: System.Now() } })
+          }
+          result = undefined
+        }
         const items = data
+          .filter(item => includeAll || item.sessionID === sessionId)
           .filter(item => item.provider === "local" ||
             (item.provider === PROVIDER && validVolcanoUrl(item.url) !== null))
           .sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
@@ -92,19 +139,25 @@ export default plugin.defineWindow((ctx) => {
 
   // The native /view route requires server authentication. Open a single HTML
   // snapshot in the system browser without sharing credentials with the page.
-  async function openDraft(item: Artifact) {
+  async function openDraft(item: Artifact, sessionId: string) {
+    const session = Sessions.Routed()
+    if (!session || session.id !== sessionId) return
+    const current = () => Sessions.Routed()?.id === sessionId && Sessions.Routed()?.serverId === session.serverId
     try {
-      const res = await Server.RequestAsync("GET", `${ROUTE}/${Server.EncodeUri(item.id)}`)
+      const res = await Server.RequestAsync("GET", `${ROUTE}/${Server.EncodeUri(item.id)}`, undefined, { server: session.serverId })
+      if (!current()) return
       if (!res.ok) throw new Error(fail(res))
       const draft = res.json?.data
       const html = draft?.files?.[item.entry]
-      if (draft?.info?.provider !== "local" || !/\.html?$/i.test(item.entry) ||
+      if (draft?.info?.provider !== "local" || draft.info.id !== item.id ||
+          draft.info.sessionID !== item.sessionID || !/\.html?$/i.test(item.entry) ||
           typeof html !== "string" || Object.keys(draft.files).length !== 1 ||
           Object.keys(draft.omitted ?? {}).length) {
         throw new Error("Use the original file link in chat for large or multi-file drafts.")
       }
       const name = `${System.RandomId()}.html`
       const result = await App.WriteDataFileAsync(name, html, { temp: true })
+      if (!current()) return
       if (!result.ok) throw new Error(result.error ?? "Could not prepare this draft.")
       if (!System.OpenPath(`${App.TempDir()}/${name}`)) throw new Error("Use the original file link in chat.")
     } catch (error) {
@@ -112,19 +165,46 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
-  function openInBrowser(sessionId: string, url: string) {
+  function preview(sessionId: string, url: string) {
+    if (Sessions.Routed()?.id !== sessionId || !validVolcanoUrl(url)) return
     const browser = Contracts.Use("browser").Get()
     if (!browser || !browser.canOpen(sessionId, url)) {
       Toast.Error("Browser pane unavailable", "This session cannot open a browser tab right now.")
       return
     }
     browser.open(sessionId, url)
+    lastUrl.Set(sessionId, url)
   }
 
-  function preview(sessionId: string, url: string) {
-    lastUrl.Set(sessionId, url)
-    openInBrowser(sessionId, url)
-  }
+  // The native record may be saved after the provider reports success.
+  // List reads, including the first one after routing, never trigger previews.
+  Server.OnEvent("artifact.").Connect(event => {
+    const session = Sessions.Routed()
+    if (session && session.serverId === event.serverId && loadedFor === session.id) refresh(session.id)
+  })
+
+  Server.OnEvent<Progress>(PROGRESS).Connect(({ type, data, serverId }) => {
+    const session = Sessions.Routed()
+    if (type !== PROGRESS || !session || session.serverId !== serverId ||
+        data?.sessionID !== session.id || typeof data.id !== "string" || !data.id ||
+        typeof data.title !== "string" || !Object.prototype.hasOwnProperty.call(stages, data.stage)) return
+
+    if (data.stage === "ready" || data.stage === "failed") {
+      // Consume a live publish once. Ignore orphaned or repeated completions.
+      if (!publishing.delete(data.id)) return
+      result = data
+      if (data.stage === "ready") {
+        if (loadedFor === session.id) refresh(session.id)
+        else result = undefined
+        const url = validVolcanoUrl(data.url)
+        if (url && autoPreview.Get()) preview(session.id, url)
+      }
+    } else {
+      publishing.set(data.id, data)
+      result = undefined
+    }
+    changed.Fire()
+  })
 
   function submitPasted(sessionId: string) {
     const url = validVolcanoUrl(urlEditor.Text())
@@ -164,11 +244,13 @@ export default plugin.defineWindow((ctx) => {
       const editorVersion = urlEditor.Version()
       return view.Memo(
         "panel",
-        `${sessionId}:${changed.Version()}:${editorVersion}:${live}:${state.tag}`,
+        `${sessionId}:${changed.Version()}:${editorVersion}:${search.Version()}:${autoPreview.Version()}:${lastUrl.Version()}:${live}:${state.tag}`,
         () => {
-          const header = ui.text("Volcano Artifacts", { size: 13, weight: "semibold", color: "text-base" })
           const muted = (text: string) =>
             ui.text(text, { size: 12, color: "text-weak", wrap: true })
+          const query = search.Text().trim().toLowerCase()
+          const updates = [...publishing.values()]
+          if (result) updates.push(result)
 
           let body: ui.Node
           switch (state.tag) {
@@ -190,26 +272,32 @@ export default plugin.defineWindow((ctx) => {
             case "empty":
               body = ui.col({ gap: 8 }, [
                 ui.badge({ text: "No artifacts yet", variant: "neutral" }),
-                muted("Try /volcano-artifact Create a calculator, then refresh this list."),
+                muted(all ? "No drafts or Volcano sites on this server." : "Choose All sessions or start a draft with /volcano-artifact."),
               ])
               break
-            case "ready":
+            case "ready": {
+              const items = state.items.filter(item => item.title.toLowerCase().includes(query))
               body = ui.col({ gap: 8 }, [
-                ...state.items.map((item, index) => {
+                muted(items.length ? `${items.length} ${items.length === 1 ? "artifact" : "artifacts"} · Recently updated first` : "No matching titles. Try a different search."),
+                ...items.map((item, index) => {
                   const local = item.provider === "local"
+                  const source = item.sessionID === sessionId ? "This session"
+                    : item.sessionID ? Sessions.Get(item.sessionID)?.title || item.sessionID : "No session"
                   return ui.col({ key: item.id, gap: 6 }, [
                     ui.divider(),
+                    ui.row({ gap: 6 }, [
+                      ui.badge({ text: local ? "Local draft" : "Published", variant: local ? "neutral" : "success" }),
+                      all ? muted(source) : null,
+                    ]),
                     ui.text(titleOf(item, index), { weight: "semibold", wrap: true }),
-                    muted(local ? "Local draft" : "Public on Volcano"),
-                    local ? null : muted(item.url),
-                    muted(item.id),
+                    muted(local ? item.id : item.url),
                     ui.row({ gap: 8 }, [
                       ui.button({
                         text: local ? "Open draft" : "Open site",
                         size: "small",
                         variant: "primary",
                         onPress: view.Handler(() => {
-                          if (local) task.spawn(() => openDraft(item))
+                          if (local) task.spawn(() => openDraft(item, sessionId))
                           else preview(sessionId, item.url)
                         }),
                       }),
@@ -227,6 +315,7 @@ export default plugin.defineWindow((ctx) => {
                 }),
               ])
               break
+            }
             default:
               body = ui.button({
                 text: "Load artifacts",
@@ -237,12 +326,46 @@ export default plugin.defineWindow((ctx) => {
           }
 
           const children: (ui.Node | null)[] = [
-            header,
-            ui.button({
-              text: "Refresh list",
+            ui.row({ gap: 8, align: "center" }, [
+              ui.text("Volcano Artifacts", { grow: 1, size: 13, weight: "semibold", color: "text-base" }),
+              ui.button({
+                text: "Refresh list",
+                size: "small",
+                variant: "outline",
+                onPress: view.Handler(() => refresh(sessionId)),
+              }),
+            ]),
+            ui.row({ gap: 8, align: "center" }, [
+              ui.text("Preview on publish", { grow: 1, size: 12 }),
+              ui.switch({
+                label: "Auto-preview sites published in the active session",
+                checked: autoPreview.Get(),
+                onChange: view.Handler(event => autoPreview.Set(event.checked === true)),
+              }),
+            ]),
+            ...updates.map(update => ui.col({ key: `publish:${update.id}`, gap: 4 }, [
+              ui.badge({
+                text: stages[update.stage],
+                variant: update.stage === "failed" ? "danger" : update.stage === "ready" ? "success" : "accent",
+              }),
+              muted(update.title),
+            ])),
+            ui.segmented({
+              label: "Gallery scope",
+              items: [{ id: "current", label: "This session" }, { id: "all", label: "All sessions" }],
+              showLabels: true,
+              value: all ? "all" : "current",
+              onChange: view.Handler(event => {
+                all = event.value === "all"
+                refresh(sessionId)
+              }),
+            }),
+            ui.field({
+              key: "search",
+              editor: search,
+              label: "Search by title",
+              placeholder: "Search by title",
               size: "small",
-              variant: "outline",
-              onPress: view.Handler(() => refresh(sessionId)),
             }),
             body,
             ui.divider(),

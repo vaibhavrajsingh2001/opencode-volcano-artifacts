@@ -12,7 +12,7 @@ import { chooseProject, projectName, validProjectId } from "./dist/project.js"
 const root = fileURLToPath(new URL(".", import.meta.url)).replace(/[/\\]$/, "")
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 const local = existsSync(join(root, "src", "index.ts"))
-const target = local ? root : `${pkg.name}@${pkg.version}`
+const target = local ? root : `${pkg.name}@latest`
 const directory = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
 const files = ["opencode.jsonc", "opencode.json"].map(name => join(directory, name)).filter(path => existsSync(path))
 if (files.length > 1) throw new Error("Found both global config files. Use the manual setup in README.md.")
@@ -89,6 +89,7 @@ async function setup() {
     if (index >= 0 && (plugins[index]?.package ?? plugins[index]) !== target) {
       console.log(`Replace the previous Volcano Artifacts installation with ${target}.`)
     }
+    if (!local) console.log("OpenCode will automatically follow the latest stable plugin release.")
     console.log("The Volcano command requests public hosting by default. Publishing may use your Volcano quota.")
     if (!await confirm("Enable Volcano Artifacts in OpenCode for all projects?")) process.exitCode = 1
     else {

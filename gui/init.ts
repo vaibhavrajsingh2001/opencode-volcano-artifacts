@@ -80,15 +80,16 @@ export default plugin.defineWindow((ctx) => {
   let state: Load = { tag: "idle" }
   let loadedFor = ""
   let all = false
-  const publishing = new Map<string, Progress>()
-  let result: Progress | undefined
+  const deployments = new Map<string, Progress & { serverId: string; started: number }>()
+
+  function updatesFor(sessionId: string, serverId: string) {
+    return [...deployments.values()].filter(item => item.sessionID === sessionId && item.serverId === serverId)
+  }
 
   Sessions.RoutedChanged.Connect(() => {
     loadedFor = ""
     state = { tag: "idle", attempt: (state.attempt ?? 0) + 1 }
     all = false
-    publishing.clear()
-    result = undefined
     search.SetText("")
     urlEditor.SetText("")
     changed.Fire()
@@ -120,11 +121,10 @@ export default plugin.defineWindow((ctx) => {
       } else {
         const data = (res.json as { data?: Artifact[] } | undefined)?.data ?? []
         // The ready event can precede the server's snapshot write.
-        if (result?.stage === "ready" && result.sessionID === sessionId) {
-          if (result.url && validVolcanoUrl(result.url) && !data.some(item => item.id === result?.id)) {
+        for (const result of updatesFor(sessionId, session.serverId)) {
+          if (result.stage === "ready" && result.url && validVolcanoUrl(result.url) && !data.some(item => item.id === result.id)) {
             data.unshift({ ...result, url: result.url, provider: PROVIDER, entry: "", time: { updated: System.Now() } })
           }
-          result = undefined
         }
         const items = data
           .filter(item => includeAll || item.sessionID === sessionId)
@@ -185,25 +185,105 @@ export default plugin.defineWindow((ctx) => {
 
   Server.OnEvent<Progress>(PROGRESS).Connect(({ type, data, serverId }) => {
     const session = Sessions.Routed()
-    if (type !== PROGRESS || !session || session.serverId !== serverId ||
-        data?.sessionID !== session.id || typeof data.id !== "string" || !data.id ||
+    if (type !== PROGRESS || typeof data?.sessionID !== "string" || typeof data.id !== "string" || !data.id ||
         typeof data.title !== "string" || !Object.prototype.hasOwnProperty.call(stages, data.stage)) return
 
-    if (data.stage === "ready" || data.stage === "failed") {
-      // Consume a live publish once. Ignore orphaned or repeated completions.
-      if (!publishing.delete(data.id)) return
-      result = data
-      if (data.stage === "ready") {
-        if (loadedFor === session.id) refresh(session.id)
-        else result = undefined
-        const url = validVolcanoUrl(data.url)
-        if (url && autoPreview.Get()) preview(session.id, url)
-      }
-    } else {
-      publishing.set(data.id, data)
-      result = undefined
-    }
+    const key = `${serverId}:${data.sessionID}:${data.id}`
+    const previous = deployments.get(key)
+    const finished = data.stage === "ready" || data.stage === "failed"
+    const running = previous && previous.stage !== "ready" && previous.stage !== "failed"
+    if (finished && !running) return
+    const update = { ...data, serverId, started: running ? previous.started : System.Now() }
+    deployments.set(key, update)
     changed.Fire()
+    if (!finished) {
+      function tick() {
+        if (deployments.get(key) !== update) return
+        const active = Sessions.Routed()
+        if (active?.id === data.sessionID && active.serverId === serverId) changed.Fire()
+        task.delay(1, tick)
+      }
+      task.delay(1, tick)
+    }
+    // Expire missed completions after the provider's ten-minute timeout.
+    task.delay(finished ? 30 : 660, () => {
+      if (deployments.get(key) !== update) return
+      deployments.delete(key)
+      changed.Fire()
+    })
+    if (data.stage === "ready" && session?.id === data.sessionID && session.serverId === serverId) {
+      if (loadedFor === session.id) refresh(session.id)
+      const url = validVolcanoUrl(data.url)
+      if (url && autoPreview.Get()) preview(session.id, url)
+    }
+  })
+
+  function openPanel() {
+    const session = Sessions.Routed()
+    if (!session) {
+      Toast.Error("No session", "Open a session to preview its Volcano artifact.")
+      return
+    }
+    refresh(session.id)
+    Layout.OpenPanel("main")
+  }
+
+  ctx.AddSlot({
+    id: "gallery",
+    at: "session.header",
+    render(view, props) {
+      if (!props.sessionId) return null
+      return ui.button({
+        icon: "globe", text: props.compact ? "Volcano" : "Volcano artifacts",
+        size: "small", variant: "ghost", help: "Open the Volcano panel to browse drafts and published sites",
+        onPress: view.Handler(openPanel),
+      })
+    },
+  })
+
+  // This slot stays visible while the user watches the conversation with the panel closed.
+  ctx.AddSlot({
+    id: "deployment",
+    at: "composer.before",
+    render(view, props) {
+      const session = Sessions.Routed()
+      if (props.draft || !session || props.sessionId !== session.id ||
+          (props.server && props.server !== session.serverId)) return null
+      const updates = updatesFor(session.id, session.serverId)
+      if (!updates.length) return null
+      return ui.col({ gap: 6 }, updates.map(update => {
+        const failed = update.stage === "failed"
+        const done = failed || update.stage === "ready"
+        const url = update.stage === "ready" && validVolcanoUrl(update.url)
+        const seconds = Math.max(0, Math.floor((System.Now() - update.started) / 1000))
+        return ui.row({ key: update.id, gap: 8, align: "center" }, [
+          done ? null : ui.loader({}),
+          ui.badge({
+            text: stages[update.stage],
+            variant: failed ? "danger" : done ? "success" : "accent",
+          }),
+          ui.text(update.title, { grow: 1, minW: 0, noWrap: true, truncate: true, help: update.title }),
+          done ? null : ui.text(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`, {
+            size: 12, color: "text-weak",
+          }),
+          url ? ui.button({
+            text: "Open", size: "small", variant: "primary",
+            onPress: view.Handler(() => preview(session.id, url)),
+          }) : null,
+          url ? ui.button({
+            text: "Copy link", size: "small", variant: "outline",
+            onPress: view.Handler(() => {
+              System.CopyText(url)
+              Toast.Success("Link copied")
+            }),
+          }) : null,
+          ui.button({
+            text: "Volcano panel", size: "small", variant: "ghost",
+            onPress: view.Handler(openPanel),
+          }),
+        ])
+      }))
+    },
   })
 
   function submitPasted(sessionId: string) {
@@ -221,15 +301,7 @@ export default plugin.defineWindow((ctx) => {
     description: "Open local drafts and published Volcano sites",
     keywords: "volcano artifact preview publish frontend",
     requiresSession: true,
-    run: async () => {
-      const session = Sessions.Routed()
-      if (!session) {
-        Toast.Error("No session", "Open a session to preview its Volcano artifact.")
-        return
-      }
-      refresh(session.id)
-      Layout.OpenPanel("main")
-    },
+    run: openPanel,
   })
 
   ctx.AddPanel({
@@ -249,8 +321,7 @@ export default plugin.defineWindow((ctx) => {
           const muted = (text: string) =>
             ui.text(text, { size: 12, color: "text-weak", wrap: true })
           const query = search.Text().trim().toLowerCase()
-          const updates = [...publishing.values()]
-          if (result) updates.push(result)
+          const updates = updatesFor(sessionId, Sessions.Routed()?.serverId ?? "")
 
           let body: ui.Node
           switch (state.tag) {

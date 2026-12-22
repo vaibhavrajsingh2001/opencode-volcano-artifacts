@@ -22,7 +22,7 @@ npm pack --dry-run --ignore-scripts
 | Terminal gallery and notifications | `tui/index.ts` |
 | Progress events and recovery files | `src/progress.ts`, `src/recovery.ts` |
 
-Keep the package and Desktop manifest versions aligned. Include a focused regression test for behavior changes. For UI changes, describe what you verified in Desktop. Remove private URLs, credentials and account details from screenshots and logs.
+Leave version changes to CI. Include a focused regression test for behavior changes. For UI changes, describe what you verified in Desktop. Remove private URLs, credentials and account details from screenshots and logs.
 
 ## Optional manual checks
 
@@ -38,6 +38,15 @@ The script verifies the deployed HTML and JavaScript, updates both at the same U
 
 ## Releasing to npm
 
-Bump `version` in `package.json` and `gui/plugin.toml` together. When the change reaches `main`, CI tests and packs the plugin. If its stable version is newer than npm's `latest`, the publish job uploads that tarball with provenance. Pull requests and prerelease versions skip publication. A later push to `main` can retry an unpublished version.
+Use Conventional Commits on `main`, including squash titles. CI reads non-merge commits since the last `chore(release): vX.Y.Z` commit. Reserve that subject for the bot. The largest applicable change wins:
+
+- `fix:` and `perf:` bump the patch version.
+- `feat:` bumps the minor version.
+- `feat!:` or another type with `!`, or a `BREAKING CHANGE:` footer, bumps the major version.
+- Documentation, tests and maintenance alone skip publishing. Scopes such as `fix(gui):` are supported.
+
+CI prepares `package.json`, `gui/plugin.toml` and `CHANGELOG.md` before testing and packing. After checks pass, the bot pushes those files to `main`, publishes the tested tarball with npm provenance, then creates a matching Git tag and GitHub Release. Pull the bot's commit before the next push. If `main` advances before the bot push, the newer run includes the pending changes.
+
+If publication or GitHub release creation fails after the bot push, use **Re-run failed jobs** on that run within seven days to reuse the tested package. A fresh run starts from the bot's version. The workflow needs permission to push to `main` and create tags.
 
 The `npm` GitHub environment permits deployments from `main` only. The npm trusted publisher must match `vaibhavrajsingh2001/opencode-volcano-artifacts`, workflow filename `ci.yml`, environment `npm`, with the **Publish** permission. Only the publish job receives `id-token: write`. No npm token or separate release tag is required.

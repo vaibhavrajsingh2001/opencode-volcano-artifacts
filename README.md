@@ -20,7 +20,7 @@ npx opencode-volcano-artifacts@latest
 2. Confirm creation of the `opencode-artifacts` project if it doesn't already exist. No project ID is required.
 3. Enable the plugin in OpenCode. On Desktop, approve the embedded browser capability when prompted.
 
-Press **Enter** to accept a setup prompt or type **n** to decline. The installer updates your global OpenCode configuration and enables `experimental.artifacts`. Run the same command to update the plugin while keeping your selected project.
+Press **Enter** to accept a setup prompt or type **n** to decline. The installer updates your global OpenCode configuration and enables `experimental.artifacts`. If you installed an earlier pinned version, rerun the installer once to switch to `@latest` while keeping your selected project. [OpenCode](https://opencode.ai/docs/plugins/) checks for updates on startup and every 24 hours. To stay on a specific release, replace `@latest` with the exact version in your configuration.
 
 ## Create and share
 
@@ -37,13 +37,13 @@ Run `/volcano-artifact` by itself to start with a question, or include a descrip
 
 ### Open an artifact
 
-In **OpenCode Desktop**, open **Volcano: Preview artifact** in the command palette. Select **This session** or **All sessions** and search by title. Choose **Open site** or **Copy link** for a published artifact. **Open draft** opens a temporary HTML copy in your system browser for small, single-file drafts. **Preview on publish** opens new results in the active session by default. Turn it off in the panel to open links manually.
+In **OpenCode Desktop**, click **Volcano artifacts** in the conversation header or **Volcano panel** above the message box during deployment. You can also run **Volcano: Preview artifact** from the command palette. Select **This session** or **All sessions** and search by title. Choose **Open site** or **Copy link** for a published artifact. **Open draft** opens a temporary HTML copy in your system browser for small, single-file drafts. **Preview on publish** opens new results in the active session by default. Turn it off in the panel to open links manually.
 
 In the **terminal**, run `/volcano-artifacts` to search published sites across sessions in the current location. Press **Enter** to open a site or **Ctrl+Y** to copy its link in terminals supporting OSC 52.
 
 ### Deployment progress and recovery
 
-The Desktop panel and terminal notifications show packaging, upload, build and the result. New and changed sites still require a Volcano build. For identical uploads, the plugin skips rebuilding only if Volcano confirms that the saved deployment is active with no pending update.
+After publication approval, Desktop shows the stage and elapsed time above the message box even when the Volcano panel is closed. **Open** and **Copy link** remain there for 30 seconds after success. The Desktop panel and terminal notifications also show packaging, upload, build and the result. New and changed sites still require a Volcano build. For identical uploads, the plugin skips rebuilding only if Volcano confirms that the saved deployment is active with no pending update.
 
 If sign-in or deployment fails after validation, the plugin saves a separate copy under `$XDG_DATA_HOME/opencode/volcano-artifacts/recovery/` (normally `~/.local/share/opencode/volcano-artifacts/recovery/`). Open the file link in the error to inspect it. These copies are outside the gallery and stay on disk until you remove them. After a timeout, check the named frontend in Volcano before requesting another publish. A remote build may still finish.
 
@@ -76,7 +76,7 @@ This independent plugin uses experimental OpenCode APIs. The server component ha
 }
 ```
 
-If `projectId` is omitted, the plugin checks `VOLCANO_PROJECT_ID`. Without either value, only the skill and command register. The installer pins a specific version; the manual `@latest` example opts into automatic updates.
+If `projectId` is omitted, the plugin checks `VOLCANO_PROJECT_ID`. Without either value, only the skill and command register.
 
 **Uninstalling?** Remove the plugin entry from `opencode.jsonc` or `opencode.json`, usually under `~/.config/opencode`. Remove `experimental.artifacts` only if you no longer need it. Published sites remain online until you delete them.
 

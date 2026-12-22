@@ -1,0 +1,41 @@
+{
+  "name": "opencode-volcano-artifacts",
+  "version": "0.2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vaibhavrajsingh2001/opencode-volcano-artifacts.git"
+  },
+  "homepage": "https://github.com/vaibhavrajsingh2001/opencode-volcano-artifacts#readme",
+  "bugs": "https://github.com/vaibhavrajsingh2001/opencode-volcano-artifacts/issues",
+  "publishConfig": { "access": "public" },
+  "bin": { "opencode-volcano-artifacts": "./setup.mjs" },
+  "engines": { "node": ">=22" },
+  "keywords": ["opencode", "opencode-plugin", "volcano", "artifacts"],
+  "description": "Build interactive web artifacts in OpenCode and publish them to Volcano with a shareable URL.",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/index.js",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": ["dist/*.js", "gui/init.ts", "gui/plugin.toml", "skills", "setup.mjs"],
+  "scripts": {
+    "build": "tsc && tsc -p gui",
+    "test": "bun run build && bun test",
+    "smoke": "bun run build && node scripts/smoke.mjs",
+    "setup": "bun run build && node setup.mjs",
+    "prepack": "tsc && tsc -p gui"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.5.1 <3"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "jsonc-parser": "3.3.1"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "@types/bun": "^1.3.0",
+    "typescript": "~5.9.3"
+  }
+}

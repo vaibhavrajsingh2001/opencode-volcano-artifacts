@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.tgz
+*.log
+.DS_Store
+
+# Local sign-in, project settings and generated state
+.env*
+.npmrc
+*.npmrc
+.volcano/
+.opencode/
+opencode.json
+opencode.jsonc

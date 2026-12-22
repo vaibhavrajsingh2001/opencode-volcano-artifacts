@@ -30,7 +30,7 @@ export async function isolated(projectId, token, check) {
         const response = execFileSync(executable, args, {
           cwd: home, env, encoding: "utf8", timeout: 900000, stdio: "pipe",
         })
-        if (method !== "delete") return JSON.parse(response).data
+        if (response.trim()) return JSON.parse(response).data
       }
       // The first request starts asynchronous plugin activation on OpenCode 2.5.
       const deadline = Date.now() + 15000

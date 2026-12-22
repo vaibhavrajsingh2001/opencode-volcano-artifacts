@@ -35,7 +35,10 @@ export default Plugin.define({
             ...prompt,
             sessionID,
             delivery,
-            text: `${content}\nUser request:\n${prompt.text.trim() || "Ask me what I would like to build and wait for my answer."}`,
+            text: prompt.text.trim() ? prompt.text : "Ask me what I would like to build and wait for my answer.",
+            skills: prompt.skills?.some(skill => skill.id === "volcano-artifacts")
+              ? prompt.skills
+              : [...(prompt.skills ?? []), { id: Skill.ID.make("volcano-artifacts") }],
           })
         },
       })

@@ -59,4 +59,10 @@ await isolated("smoke-project", undefined, async (call, home, url, password) => 
   }
   assert.deepEqual(stages, ["packaging", "failed"])
   console.log("OpenCode delivered progress events for the correct session.")
+  const text = "Create an interactive tree, local only"
+  call("post", `session/${sessionID}/command`, { name: "volcano-artifact", text })
+  const message = call("get", `session/${sessionID}/message`).find(m => m.type === "user")
+  assert.equal(message?.text, text)
+  assert.deepEqual(message.skills.map(skill => skill.id), ["volcano-artifacts"])
+  console.log("The slash command keeps skill instructions separate from the user's text.")
 })

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-12-22)
+
+### Features
+
+- add inline deployment progress, automatic plugin updates and automated releases
+
 ## 0.3.1 (2026-12-22)
 
 - Keep skill instructions separate from the user's visible prompt.

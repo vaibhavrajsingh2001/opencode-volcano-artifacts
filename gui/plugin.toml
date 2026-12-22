@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "volcano-artifacts"
 name = "Volcano Artifacts"
-version = "0.3.1"
+version = "0.4.0"
 contract = "1.22"
 entry = "init.ts"
 description = "Search drafts and sites across sessions, follow Volcano deployments and preview published sites."
